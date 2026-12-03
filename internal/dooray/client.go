@@ -62,6 +62,16 @@ type envelope struct {
 	Result json.RawMessage `json:"result"`
 }
 
+// Keep the rejection code available without exposing server response text,
+// which can contain private mailbox data.
+type rejectionError struct{ code int }
+
+func (e *rejectionError) Error() string {
+	return fmt.Sprintf("%s: Dooray rejected request (code %d)", model.ErrUnavailable, e.code)
+}
+
+func (e *rejectionError) Unwrap() error { return model.ErrUnavailable }
+
 func (c *Client) request(ctx context.Context, method, path string, body []byte, contentType string) (json.RawMessage, error) {
 	res, err := c.transport.Do(ctx, method, path, body, contentType)
 	if err != nil {
@@ -83,7 +93,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte, 
 		if env.Header.Code == -24400100 { // AUTH_UNAUTHORIZED_ERROR in the web client.
 			return nil, model.ErrAuthentication
 		}
-		return nil, fmt.Errorf("%w: Dooray rejected request (code %d)", model.ErrUnavailable, env.Header.Code)
+		return nil, &rejectionError{code: env.Header.Code}
 	}
 	return env.Result, nil
 }
@@ -421,7 +431,20 @@ func (c *Client) Delete(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := c.jsonRequest(ctx, http.MethodPost, "/v2/wapi/mails/delete", map[string]any{"mailIdList": ids})
+	body := map[string]any{"mailIdList": ids}
+	_, err := c.jsonRequest(ctx, http.MethodPost, "/v2/wapi/mails/delete", body)
+	var rejection *rejectionError
+	if !errors.As(err, &rejection) || rejection.code != -13201039 {
+		return err
+	}
+	// Dooray permits permanent deletion only from Trash or Junk. An explicit
+	// folder-policy rejection confirms that the first delete did not succeed.
+	// Move precisely the expunged IDs to Trash, then permanently delete them.
+	// Never replay an ambiguous request or empty the entire Trash mailbox.
+	if _, err := c.jsonRequest(ctx, http.MethodPost, "/v2/wapi/mails/move", map[string]any{"mailIdList": ids, "targetFolderName": "trash"}); err != nil {
+		return err
+	}
+	_, err = c.jsonRequest(ctx, http.MethodPost, "/v2/wapi/mails/delete", body)
 	return err
 }
 

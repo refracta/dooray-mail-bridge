@@ -140,7 +140,8 @@ copy to avoid duplicate sent messages.
 - `BODY.PEEK` and `EXAMINE` preserve read state. Normal body fetches and `STORE`
   synchronize `\Seen` and `\Flagged` with Dooray.
 - `\Deleted` is a durable local marker until `EXPUNGE`. Expunging permanently
-  removes the marked messages; moving to `Trash` keeps them recoverable.
+  removes the marked messages, passing through Trash when Dooray requires it.
+  An ordinary move to `Trash` keeps messages recoverable.
 - `\Answered` and `\Draft` are exposed as read-only provider metadata. Unsupported
   flag changes fail explicitly.
 - Saving drafts with `APPEND \Draft` to the system `Drafts` mailbox preserves

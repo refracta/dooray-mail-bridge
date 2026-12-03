@@ -50,6 +50,11 @@ octets and preserves read state.
 `Delete` means permanent deletion. The web client's ordinary delete action
 instead calls move with `targetFolderName: "trash"`. IMAP `\Deleted` is a local
 marker until the protocol layer calls `Delete` during EXPUNGE.
+Live requests on 2026-12-03 rejected permanent deletion outside Trash/Junk with
+code `-13201039`, including superseded Outlook drafts. On that explicit
+rejection only, the adapter moves the supplied IDs to Trash and then permanently
+deletes those same IDs. It does not empty Trash or replay requests after network
+errors, unrelated rejections, or an ambiguous outcome.
 
 `SetFlags` accepts only `\Seen` and `\Flagged`. It does not clear replied or
 draft metadata. The protocol layer exposes those as read-only flags and stores

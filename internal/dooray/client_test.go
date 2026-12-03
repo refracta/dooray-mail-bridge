@@ -44,6 +44,11 @@ func statusResponse(status int) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}
 }
 
+func rejectionResponse(code int) *http.Response {
+	b, _ := json.Marshal(map[string]any{"header": map[string]any{"isSuccessful": false, "resultCode": code, "resultMessage": "private mailbox data"}})
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(b))}
+}
+
 func originalResponse(raw []byte) *http.Response {
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"message/rfc822"}}, Body: io.NopCloser(bytes.NewReader(raw))}
 }
@@ -237,6 +242,75 @@ func TestWritesUseExactIDsAndDoNotRetry(t *testing.T) {
 	f.do = func(string, string, []byte, string) (*http.Response, error) { calls++; return statusResponse(503), nil }
 	if err := c.Delete(context.Background(), []string{"a"}); !errors.Is(err, model.ErrUnavailable) || calls != 1 {
 		t.Fatalf("err=%v calls=%d", err, calls)
+	}
+}
+
+func TestDeleteMovesOnlyExpungedIDsToTrashWhenRequired(t *testing.T) {
+	var paths []string
+	f := &fakeTransport{do: func(method, path string, body []byte, _ string) (*http.Response, error) {
+		paths = append(paths, path)
+		want := map[string]any{"mailIdList": []any{"old-draft", "old-draft-2"}}
+		if len(paths) == 2 {
+			want["targetFolderName"] = "trash"
+		}
+		if method != "POST" || !reflect.DeepEqual(decodeObject(t, body), want) {
+			t.Fatalf("unexpected mutation: %s %s %s", method, path, body)
+		}
+		if len(paths) == 1 {
+			return rejectionResponse(-13201039), nil
+		}
+		return okResponse(nil), nil
+	}}
+	if err := New(f, "sender@example.test").Delete(context.Background(), []string{"old-draft", "old-draft-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(paths, []string{"/v2/wapi/mails/delete", "/v2/wapi/mails/move", "/v2/wapi/mails/delete"}) {
+		t.Fatal(paths)
+	}
+}
+
+func TestDeleteStopsOnUnrelatedOrAmbiguousFailures(t *testing.T) {
+	for _, failAt := range []int{1, 2, 3} {
+		for _, failure := range []string{"transport", "http", "rejection", "authentication", "malformed"} {
+			t.Run(fmt.Sprintf("request-%d/%s", failAt, failure), func(t *testing.T) {
+				calls := 0
+				f := &fakeTransport{do: func(string, string, []byte, string) (*http.Response, error) {
+					calls++
+					if calls == failAt {
+						switch failure {
+						case "transport":
+							return nil, io.ErrUnexpectedEOF
+						case "http":
+							return statusResponse(http.StatusServiceUnavailable), nil
+						case "rejection":
+							return rejectionResponse(42), nil
+						case "authentication":
+							return rejectionResponse(-24400100), nil
+						case "malformed":
+							return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{"))}, nil
+						}
+					}
+					if calls == 1 {
+						return rejectionResponse(-13201039), nil
+					}
+					return okResponse(nil), nil
+				}}
+				err := New(f, "sender@example.test").Delete(context.Background(), []string{"old-draft"})
+				if err == nil || calls != failAt || strings.Contains(err.Error(), "private mailbox data") {
+					t.Fatalf("err=%v calls=%d", err, calls)
+				}
+			})
+		}
+	}
+}
+
+func TestDeleteEmptyIDsMakesNoRequests(t *testing.T) {
+	f := &fakeTransport{do: func(string, string, []byte, string) (*http.Response, error) {
+		t.Fatal("empty expunge made a request")
+		return nil, nil
+	}}
+	if err := New(f, "sender@example.test").Delete(context.Background(), nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
