@@ -61,6 +61,35 @@ bytes. One earlier RSS sample after
 restart and the TLS checks was 16,376 KiB. This is a local observation, not a
 memory ceiling; large MIME messages and concurrent clients increase usage.
 
+## Outlook forwarding regression (2026-12-03)
+
+Revision `f4607e6` fixes expunging superseded drafts. Live Dooray requests
+rejected permanent deletion outside Trash/Junk with code `-13201039`, even
+though the replacement draft had already been imported successfully. The
+adapter now handles that explicit rejection by moving only the supplied IDs
+to Trash and permanently deleting those same IDs.
+
+All **54 top-level automated tests** passed under `go test -race ./...`; the
+opt-in live-login test was skipped. `go vet ./...` and the Docker image build
+also passed. New coverage checks the exact deletion targets and stopping after
+transport errors, HTTP errors, authentication failures, malformed responses,
+or unrelated rejections at each stage.
+
+The updated image was deployed to the existing CLOUD Compose service. Checks
+against its public TLS endpoint and a Galaxy S22 running Outlook confirmed:
+
+| Check | Observed result |
+| --- | --- |
+| Draft replacement over IMAP | An unfinished draft and a replacement containing Korean text, a binary attachment and a CID image were saved; targeted EXPUNGE removed the superseded draft and PEEK returned the replacement bytes unchanged |
+| Outlook draft saving | After reconnecting the account, a new forward displayed “초안 저장됨”; reopening, editing, saving and reopening again succeeded |
+| Old-version cleanup | After synchronization, only the latest version of the edited test draft remained on the server |
+| Outlook SMTP forwarding | The edited forward was sent from the KAIST account to the user's DGIST account and independently retrieved through the mail MCP |
+| Inline image integrity | The received PNG was 181,669 bytes, its SHA-256 matched the original message's image, and the received HTML referenced its MIME Content-ID |
+
+Temporary diagnostic and failed test drafts were removed by their specific
+identifiers. The delivered test message remains in the accounts. Original mail,
+credentials and private test artifacts are excluded from the repository.
+
 ## Unverified or unsupported behavior
 
 Changes to `\Answered`/`\Draft` through STORE, arbitrary SMTP header preservation,
