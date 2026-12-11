@@ -75,19 +75,30 @@ func (s *imapSession) Search(kind imapserver.NumKind, criteria *imap.SearchCrite
 		return nil, protocolError(model.ErrUnsupported)
 	}
 	s.box.mu.Lock()
-	defer s.box.mu.Unlock()
 	resolved := s.searchCriteriaLocked(*criteria)
+	// MIME searches may download many messages. Snapshot the selected view and
+	// mutable metadata, then release the mailbox before any network or disk I/O.
+	// Otherwise even another client's LOGIN/LIST waits in folder synchronization
+	// for this search, and a timed-out search can make the whole account unusable.
+	var snapshot []searchMessage
+	current := s.messagesByUIDLocked()
+	for index, uid := range s.view {
+		if msg := current[uid]; msg != nil {
+			copy := *msg
+			copy.Meta.Flags = append([]string(nil), msg.Meta.Flags...)
+			snapshot = append(snapshot, searchMessage{meta: &copy, sequence: uint32(index + 1)})
+		}
+	}
+	s.box.mu.Unlock()
 	var sequenceSet imap.SeqSet
 	var uidSet imap.UIDSet
 	result := &imap.SearchData{}
-	current := s.messagesByUIDLocked()
-	for index, uid := range s.view {
-		msg := current[uid]
-		if msg == nil {
-			continue
-		}
-		sequence := uint32(index + 1)
-		matcher := &searchMessage{meta: msg, sequence: sequence, load: func() ([]byte, error) { return s.b.raw(msg) }}
+	for i := range snapshot {
+		// Keep loaded MIME local to this iteration, not in the snapshot: a
+		// mailbox-wide search must not retain every attachment in memory.
+		matcher := snapshot[i]
+		uid, sequence := matcher.meta.UID, matcher.sequence
+		matcher.load = func() ([]byte, error) { return s.b.raw(matcher.meta) }
 		matches, err := matcher.matches(&resolved)
 		if err != nil {
 			return nil, protocolError(err)

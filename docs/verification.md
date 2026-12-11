@@ -90,6 +90,29 @@ Temporary diagnostic and failed test drafts were removed by their specific
 identifiers. The delivered test message remains in the accounts. Original mail,
 credentials and private test artifacts are excluded from the repository.
 
+## Mail MCP discovery regression (2026-12-11)
+
+A stalled BODY search previously held its mailbox lock throughout MIME
+downloads. Folder synchronization also needs that lock, so unrelated clients'
+LOGIN, LIST and SELECT commands stalled behind the search. A deterministic
+wire-level regression test reproduced this before the fix and passes after
+SEARCH snapshots metadata and releases the lock before loading MIME. It also
+checks that concurrent flag changes do not alter the initial search view.
+Loaded MIME is not retained in the snapshot across messages.
+
+All **55 top-level automated tests** passed with `go test -race ./...`; the
+opt-in live-login test was skipped. `go vet ./...` passed. The optional MCP
+compatibility adapter's three tests passed, including timeout scoping and
+bounded cleanup of stalled logout. An additional local IMAP fixture delayed
+LIST by 11 seconds; the installed `mcp-email-server` 1.9.1 completed it through
+the adapter, exceeding its previous 10-second command timeout.
+
+The reported live incident had already recovered before changes were applied.
+Available server logs do not establish the exact command that stalled then;
+the regression above is a reproduced failure mechanism, not a reconstruction
+of that individual request. Account `can_receive` values are configuration
+capabilities, not live connection health checks.
+
 ## Unverified or unsupported behavior
 
 Changes to `\Answered`/`\Draft` through STORE, arbitrary SMTP header preservation,

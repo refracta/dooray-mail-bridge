@@ -59,6 +59,12 @@ reported through EXPUNGE, EXISTS and FLAGS responses at protocol-safe points.
 Polling refreshes active mailboxes. Original MIME is loaded on demand and cached
 without marking messages read.
 
+SEARCH snapshots the selected client's sequence numbers, UIDs and mutable
+metadata before loading MIME. Network downloads run without holding the mailbox
+lock, so a slow BODY/FROM search does not block other clients' authentication,
+mailbox discovery or flag updates. The snapshot retains the search's initial
+view if another client changes flags while it runs.
+
 ## Writes and SMTP
 
 Read/favorite flags use Dooray's metadata mutation requests. Copy and move target

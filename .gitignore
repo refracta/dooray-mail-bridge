@@ -19,4 +19,5 @@ coverage.out
 /certs/
 compose.override.yaml
 node_modules/
+__pycache__/
 .DS_Store

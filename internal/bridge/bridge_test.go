@@ -223,6 +223,84 @@ func plainMessage(subject string) []byte {
 	return []byte("From: Fixture <fixture@example.test>\r\nTo: fixture@example.test\r\nSubject: " + subject + "\r\nDate: Tue, 17 Nov 2026 12:00:00 +0900\r\nMessage-ID: <fixture@example.test>\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello fixture.\r\n")
 }
 
+type pausedRawProvider struct {
+	*fakeProvider
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (p *pausedRawProvider) Raw(ctx context.Context, id string) ([]byte, error) {
+	p.once.Do(func() { close(p.started) })
+	select {
+	case <-p.release:
+		return p.fakeProvider.Raw(ctx, id)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestSlowBodySearchDoesNotBlockOtherClients(t *testing.T) {
+	p := &pausedRawProvider{fakeProvider: newFake(), started: make(chan struct{}), release: make(chan struct{})}
+	p.add("inbox", plainMessage("first"))
+	p.add("inbox", plainMessage("second"))
+	_, addr, _ := wireBridge(t, p, t.TempDir())
+	first := client(t, addr, nil)
+	mustSelect(t, first, "INBOX", true)
+	var release sync.Once
+	unblock := func() { release.Do(func() { close(p.release) }) }
+	defer unblock()
+	type searchResult struct {
+		data *imap.SearchData
+		err  error
+	}
+	searched := make(chan searchResult, 1)
+	go func() {
+		data, err := first.UIDSearch(&imap.SearchCriteria{Body: []string{"fixture"}, NotFlag: []imap.Flag{imap.FlagSeen}}, nil).Wait()
+		searched <- searchResult{data, err}
+	}()
+	select {
+	case <-p.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("body search never requested MIME")
+	}
+	otherDone := make(chan error, 1)
+	go func() {
+		second, err := imapclient.DialInsecure(addr, nil)
+		if err != nil {
+			otherDone <- err
+			return
+		}
+		defer second.Close()
+		if err = second.Login("fixture", "fixture-password").Wait(); err == nil {
+			_, err = second.List("", "*", nil).Collect()
+		}
+		if err == nil {
+			_, err = second.Select("INBOX", nil).Wait()
+		}
+		if err == nil {
+			err = second.Store(imap.UIDSetNum(1, 2), &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil).Close()
+		}
+		otherDone <- err
+	}()
+	select {
+	case err := <-otherDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		unblock()
+		<-otherDone
+		<-searched
+		t.Fatal("a MIME download blocked another client's login, LIST, SELECT or STORE")
+	}
+	unblock()
+	result := <-searched
+	if result.err != nil || !reflect.DeepEqual(result.data.AllUIDs(), []imap.UID{1, 2}) {
+		t.Fatalf("search did not retain its initial flags and UID snapshot: data=%v err=%v", result.data, result.err)
+	}
+}
+
 func wireBridge(t *testing.T, provider model.Provider, dir string) (*Bridge, string, func()) {
 	t.Helper()
 	b, err := New(provider, dir, 20*time.Millisecond)

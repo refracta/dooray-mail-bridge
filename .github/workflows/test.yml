@@ -18,6 +18,8 @@ jobs:
           cache: true
       - run: go test -race ./...
       - run: go vet ./...
+      - name: Test optional MCP compatibility adapter
+        run: python3 -m unittest discover -s contrib -p 'test_*.py'
       - run: go build ./cmd/dooray-mail-bridge
       - name: Validate Compose and container image
         run: |
