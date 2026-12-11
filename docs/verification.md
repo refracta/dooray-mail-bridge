@@ -113,6 +113,30 @@ the regression above is a reproduced failure mechanism, not a reconstruction
 of that individual request. Account `can_receive` values are configuration
 capabilities, not live connection health checks.
 
+Revision `5f28a24` was built into the Docker image and deployed to CLOUD while
+preserving the existing data volume and session cookies. Both the already
+connected mail MCP and a freshly launched MCP process using the timeout
+adapter completed these read-only checks against the real bridge account:
+
+| Check | Observed result |
+| --- | --- |
+| Mailbox discovery | Six folders returned successfully |
+| INBOX subject `Slack` | 11 matches |
+| INBOX subject `슬랙` | Zero matches, successful response |
+| INBOX sender `slack.com` | 18 matches |
+| INBOX body `join.slack.com` | Zero matches, successful response |
+| Content retrieval | Two previously discovered UIDs returned their bodies with no failed IDs; PEEK preserved read state |
+| Concurrent requests | Mailbox discovery and the four searches completed from concurrent MCP calls |
+
+The fresh MCP process used a 300-second IMAP command timeout for the bridge
+account. Its BODY query completed in approximately 10 seconds; the connected
+MCP's BODY query completed in approximately 11 seconds. These are whole-tool
+durations, not timings of individual IMAP commands. Existing MCP processes
+must reconnect to load changed launch settings; the server lock fix takes
+effect immediately after deployment. No mail was sent, moved or deleted.
+Original message content, account identifiers and discovered URLs are kept out
+of this public report.
+
 ## Unverified or unsupported behavior
 
 Changes to `\Answered`/`\Draft` through STORE, arbitrary SMTP header preservation,
